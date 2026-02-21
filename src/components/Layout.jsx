@@ -1,7 +1,7 @@
 import React from 'react';
 import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { LayoutDashboard, Utensils, MessageSquare, User, LogOut } from 'lucide-react';
+import { LayoutDashboard, Utensils, MessageSquare, User, LogOut, CalendarDays } from 'lucide-react';
 import clsx from 'clsx';
 
 export default function Layout() {
@@ -23,6 +23,7 @@ export default function Layout() {
     const navItems = [
         { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
         { path: '/log', icon: Utensils, label: 'Alimentação' },
+        { path: '/mealplan', icon: CalendarDays, label: 'Cardápio' },
         { path: '/assistant', icon: MessageSquare, label: 'Assistente IA' },
         { path: '/settings', icon: User, label: 'Perfil' },
     ];

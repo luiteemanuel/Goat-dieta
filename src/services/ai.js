@@ -88,6 +88,63 @@ export async function chatWithNutritionist(history, message, userContext) {
     }
 }
 
+export async function generateMealPlan(macros, profile, preferences = '') {
+    try {
+        const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+
+        const prompt = `
+Você é um nutricionista especialista. Gere um cardápio diário completo para uma pessoa com as seguintes metas nutricionais:
+
+- Calorias totais: ${macros?.calories || 2000} kcal
+- Proteína: ${macros?.protein || 150}g
+- Carboidratos: ${macros?.carbs || 200}g
+- Gorduras: ${macros?.fat || 60}g
+- Peso: ${profile?.weight || '?'} kg
+- Objetivo: ${profile?.goalType === 'cut' ? 'Emagrecer' : profile?.goalType === 'bulk' ? 'Ganhar massa' : 'Manter peso'}
+${preferences ? `- Preferências/Restrições: ${preferences}` : ''}
+
+Distribua as calorias em 5 refeições: Café da Manhã, Lanche da Manhã, Almoço, Lanche da Tarde, Jantar.
+Cada refeição deve ter alimentos práticos, acessíveis e comuns no Brasil.
+
+Retorne APENAS o JSON no seguinte formato, sem markdown ou explicações:
+{
+  "meals": [
+    {
+      "meal": "Café da Manhã",
+      "emoji": "🌅",
+      "time": "07:00",
+      "foods": [
+        { "name": "Nome do alimento", "amount": "quantidade (ex: 2 ovos, 200ml, 40g)" }
+      ],
+      "macros": {
+        "calories": 0,
+        "protein": 0,
+        "carbs": 0,
+        "fat": 0
+      }
+    }
+  ],
+  "totals": {
+    "calories": 0,
+    "protein": 0,
+    "carbs": 0,
+    "fat": 0
+  },
+  "tip": "Uma dica nutricional curta e motivadora relacionada ao cardápio"
+}
+        `;
+
+        const result = await model.generateContent(prompt);
+        const response = await result.response;
+        const text = response.text();
+        const jsonString = text.replace(/```json/g, '').replace(/```/g, '').trim();
+        return JSON.parse(jsonString);
+    } catch (error) {
+        console.error("Meal Plan Generation Error:", error);
+        throw new Error("Não foi possível gerar o cardápio. Tente novamente.");
+    }
+}
+
 export async function calculateNutritionalProfile(userData) {
     try {
         const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });

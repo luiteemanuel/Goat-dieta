@@ -13,6 +13,7 @@ import Dashboard from './components/Dashboard';
 import FoodLog from './components/FoodLog';
 
 import Assistant from './components/Assistant';
+import MealPlan from './components/MealPlan';
 
 // Placeholders for now
 
@@ -31,6 +32,7 @@ function App() {
               <Route index element={<Dashboard />} />
               <Route path="log" element={<FoodLog />} />
               <Route path="assistant" element={<Assistant />} />
+              <Route path="mealplan" element={<MealPlan />} />
               <Route path="settings" element={<Settings />} />
             </Route>
           </Routes>
