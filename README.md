@@ -6,7 +6,7 @@
 
 ## ✨ Principais Funcionalidades
 
-### 🧠 Inteligência Artificial (Gemini AI)
+### 🧠 Inteligência Artificial
 *   **Cálculo de Basal & Metas:** Utiliza a fórmula de *Mifflin-St Jeor* combinada com fatores de atividade e objetivos (Cutting, Manutenção, Bulking) para definir suas metas de calorias e macros personalizadas.
 *   **Análise de Alimentos:** Descreva sua refeição (texto) e a IA estimará calorias, proteínas, carboidratos e gorduras automaticamente.
 *   **Assistente Nutricional:** Chat integrado com contexto dos seus dados para tirar dúvidas sobre dieta e saúde.
