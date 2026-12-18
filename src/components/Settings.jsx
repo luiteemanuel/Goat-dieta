@@ -1,168 +1,371 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { db } from '../firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { Save, User, Calculator, Target, Sparkles, Ruler, Calendar } from 'lucide-react';
-import { calculateNutritionalProfile } from '../services/ai';
+import {
+    Save,
+    User,
+    Calculator,
+    Target,
+    Sparkles,
+    AlertTriangle,
+    Info,
+    RefreshCw,
+    Droplets,
+    PauseCircle,
+} from 'lucide-react';
+import {
+    calculateBMR,
+    calculateCalorieTarget,
+    calculateMacros,
+    recalculateCaloriesFromMacros,
+} from '../utils/nutrition';
+import { getLocalDateKey } from '../utils/date';
+
+const DEFAULT_PROFILE = {
+    name: '',
+    weight: '',
+    targetWeight: '',
+    startWeight: '',
+    height: '',
+    age: '',
+    gender: 'male',
+    bodyFatPercent: '',
+    activityLevel: '1.2',
+    goalType: 'maintain',
+    deficitPercent: '20',
+    fatPercent: '25',
+    proteinMult: '2.0',
+    dietBreakActive: false,
+    basal: '',
+    tmb: '',
+    targetCalories: '',
+    dietStartDate: '',
+};
+
+const DEFAULT_MACROS = {
+    calories: '',
+    protein: '',
+    carbs: '',
+    fat: '',
+    fiber: '',
+    waterMl: '',
+};
+
+const RECALC_TRIGGER_FIELDS = new Set([
+    'weight',
+    'targetWeight',
+    'height',
+    'age',
+    'gender',
+    'bodyFatPercent',
+    'activityLevel',
+    'goalType',
+    'deficitPercent',
+    'fatPercent',
+    'proteinMult',
+    'dietBreakActive',
+]);
+
+function hasValidBmrInputs(profileData) {
+    const weight = Number(profileData.weight);
+    if (!Number.isFinite(weight) || weight <= 0) return false;
+
+    const bf =
+        profileData.bodyFatPercent === '' ||
+        profileData.bodyFatPercent === null ||
+        profileData.bodyFatPercent === undefined
+            ? NaN
+            : Number(profileData.bodyFatPercent);
+
+    if (Number.isFinite(bf) && bf >= 3 && bf <= 60) return true;
+
+    const height = Number(profileData.height);
+    const age = Number(profileData.age);
+    return Number.isFinite(height) && height > 0 && Number.isFinite(age) && age > 0;
+}
+
+function computeNutritionBreakdown(profileData) {
+    if (!hasValidBmrInputs(profileData)) return null;
+
+    try {
+        const bmrResult = calculateBMR({
+            weight: profileData.weight,
+            height: profileData.height,
+            age: profileData.age,
+            gender: profileData.gender,
+            bodyFatPercent: profileData.bodyFatPercent,
+        });
+
+        const calorieResult = calculateCalorieTarget({
+            bmr: bmrResult.bmr,
+            activityLevel: profileData.activityLevel,
+            goalType: profileData.goalType,
+            deficitPercent: profileData.deficitPercent,
+            gender: profileData.gender,
+            dietBreakActive: Boolean(profileData.dietBreakActive),
+        });
+
+        const macroResult = calculateMacros({
+            weight: profileData.weight,
+            targetWeight: profileData.targetWeight,
+            height: profileData.height,
+            targetCalories: calorieResult.targetCalories,
+            proteinMult: profileData.proteinMult,
+            fatPercent: profileData.fatPercent,
+            gender: profileData.gender,
+            bodyFatPercent: profileData.bodyFatPercent,
+        });
+
+        return { bmrResult, calorieResult, macroResult };
+    } catch {
+        return null;
+    }
+}
 
 export default function Settings() {
     const { currentUser } = useAuth();
     const [loading, setLoading] = useState(false);
     const [successMessage, setSuccessMessage] = useState('');
+    const [errorMessage, setErrorMessage] = useState('');
+    const [manualMacros, setManualMacros] = useState(false);
 
-    const [profile, setProfile] = useState({
-        name: '',
-        weight: '',
-        height: '',
-        age: '',
-        gender: 'male',
-        activityLevel: '1.2', // 1.2=Sedentary, 1.375=Light, 1.55=Mod, 1.725=Very, 1.9=Super
-        goalType: 'maintain', // cut, maintain, bulk
-        basal: '', // Taxa Metabólica Basal (Mifflin)
-        tmb: '', // Meta Calórica (Alvo final)
-        proteinMult: '2.0', // 1.4 to 2.0
-    });
-
-    const [macros, setMacros] = useState({
-        calories: '',
-        protein: '',
-        carbs: '',
-        fat: ''
-    });
+    const [profile, setProfile] = useState(DEFAULT_PROFILE);
+    const [macros, setMacros] = useState(DEFAULT_MACROS);
 
     useEffect(() => {
+        let isMounted = true;
+
         async function loadUserData() {
             if (!currentUser) return;
+            try {
+                const docRef = doc(db, 'users', currentUser.uid);
+                const docSnap = await getDoc(docRef);
+                if (!isMounted) return;
 
-            const docRef = doc(db, 'users', currentUser.uid);
-            const docSnap = await getDoc(docRef);
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    const rawProfile = data.profile || {};
+                    const resolvedTmb = rawProfile.targetCalories || rawProfile.tmb || '';
+                    const resolvedLastCalibrated =
+                        rawProfile.lastCalibratedWeight || data.lastCalibratedWeight || '';
 
-            if (docSnap.exists()) {
-                const data = docSnap.data();
-                setProfile(data.profile || profile);
-                setMacros(data.macros || macros);
+                    setProfile({
+                        ...DEFAULT_PROFILE,
+                        ...rawProfile,
+                        tmb: rawProfile.tmb || resolvedTmb,
+                        targetCalories: rawProfile.targetCalories || resolvedTmb,
+                        lastCalibratedWeight: resolvedLastCalibrated,
+                        activityLevel: String(rawProfile.activityLevel ?? '1.2'),
+                        deficitPercent: String(rawProfile.deficitPercent ?? '20'),
+                        fatPercent: String(rawProfile.fatPercent ?? '25'),
+                        proteinMult: String(rawProfile.proteinMult ?? '2.0'),
+                        dietBreakActive: Boolean(rawProfile.dietBreakActive),
+                    });
+
+                    setMacros({
+                        ...DEFAULT_MACROS,
+                        ...(data.macros || {}),
+                    });
+
+                    setManualMacros(Boolean(data.manualMacros));
+                }
+            } catch (error) {
+                console.error('Error loading settings:', error);
+                if (isMounted) {
+                    setErrorMessage('Erro ao carregar configurações. Verifique sua conexão e tente novamente.');
+                }
             }
         }
+
         loadUserData();
+        return () => {
+            isMounted = false;
+        };
     }, [currentUser]);
 
-    // Recalculate Target (profile.tmb) whenever Basal, Activity, or Goal changes
-    useEffect(() => {
-        if (!profile.basal) return;
-
-        const bmr = parseFloat(profile.basal);
-        const activity = parseFloat(profile.activityLevel);
-
-        // 1. Calculate TDEE
-        const tdee = Math.round(bmr * activity);
-
-        // 2. Apply Goal Modifier
-        let targetCalories = tdee;
-        if (profile.goalType === 'cut') targetCalories -= 500;
-        if (profile.goalType === 'bulk') targetCalories += 300;
-
-        // Update the target (tmb) only if it's different to avoid loops
-        if (parseFloat(profile.tmb) !== targetCalories) {
-            setProfile(prev => ({ ...prev, tmb: targetCalories }));
+    function recalculateAll(nextProfile, forceAutoMacros = false) {
+        const breakdown = computeNutritionBreakdown(nextProfile);
+        if (!breakdown) {
+            setProfile(nextProfile);
+            return null;
         }
 
-    }, [profile.basal, profile.activityLevel, profile.goalType]);
+        const { bmrResult, calorieResult, macroResult } = breakdown;
+        const updatedProfile = {
+            ...nextProfile,
+            basal: bmrResult.bmr,
+            tmb: calorieResult.targetCalories,
+            targetCalories: calorieResult.targetCalories,
+        };
+        setProfile(updatedProfile);
 
-    // Auto-calculate macros when profile changes
-    useEffect(() => {
-        if (!profile.weight || !profile.tmb) return;
+        if (forceAutoMacros || !manualMacros) {
+            if (forceAutoMacros) {
+                setManualMacros(false);
+            }
+            setMacros({
+                calories: macroResult.calories,
+                protein: macroResult.protein,
+                carbs: macroResult.carbs,
+                fat: macroResult.fat,
+                fiber: macroResult.fiber,
+                waterMl: macroResult.waterMl,
+            });
+        }
 
-        const weight = parseFloat(profile.weight);
-        const tdee = parseFloat(profile.tmb);
-        const proteinMult = parseFloat(profile.proteinMult);
-
-        // 1. Protein
-        const proteinGrams = Math.round(weight * proteinMult);
-        const proteinCals = proteinGrams * 4;
-
-        // 2. Fat (usually 0.8-1g per kg). Adjusted to 0.8 to allow more carbs on a Basal diet.
-        const fatGrams = Math.round(weight * 0.8);
-        const fatCals = fatGrams * 9;
-
-        // 3. Carbs (Remainder)
-        const remainingCals = tdee - (proteinCals + fatCals);
-        const carbsGrams = Math.max(0, Math.round(remainingCals / 4));
-
-        setMacros({
-            calories: tdee,
-            protein: proteinGrams,
-            fat: fatGrams,
-            carbs: carbsGrams
-        });
-
-    }, [profile.weight, profile.tmb, profile.proteinMult]);
+        return breakdown;
+    }
 
     function handleProfileChange(e) {
-        const { name, value } = e.target;
-        setProfile(prev => ({ ...prev, [name]: value }));
-    }
+        const { name, type, value, checked } = e.target;
+        const nextValue = type === 'checkbox' ? checked : value;
+        const nextProfile = { ...profile, [name]: nextValue };
 
-    function handleMacroChange(e) {
-        const { name, value } = e.target;
-        setMacros(prev => ({ ...prev, [name]: parseFloat(value) || 0 }));
-    }
+        if (errorMessage) setErrorMessage('');
 
-    async function handleAiCalculate() {
-        if (!profile.weight || !profile.height || !profile.age) {
-            alert('Por favor, preencha Peso, Altura e Idade primeiro.');
+        if (RECALC_TRIGGER_FIELDS.has(name)) {
+            recalculateAll(nextProfile, false);
             return;
         }
 
-        setLoading(true);
-        try {
-            const data = await calculateNutritionalProfile(profile);
+        setProfile(nextProfile);
+    }
 
-            setProfile(prev => ({
-                ...prev,
-                basal: data.tmb,
-                tmb: data.tmb // Set goal to Basal as requested
-            }));
+    function handleMacroChange(e) {
+        if (!manualMacros) return;
+        const { name, value } = e.target;
+        const parsed = value === '' ? '' : Math.max(0, Math.round(Number(value) || 0));
 
-            // We do NOT set macros here anymore. 
-            // The useEffect above detects the change in profile.tmb and auto-calculates macros 
-            // using the strict formulas (Weight * ProteinMult).
+        setMacros((prev) => {
+            const nextMacros = { ...prev, [name]: parsed };
+            if (name === 'protein' || name === 'carbs' || name === 'fat') {
+                nextMacros.calories = recalculateCaloriesFromMacros({
+                    protein: nextMacros.protein,
+                    carbs: nextMacros.carbs,
+                    fat: nextMacros.fat,
+                });
+            }
+            return nextMacros;
+        });
+    }
 
-            setSuccessMessage(`Calculado! Seu Basal é: ${data.tmb}kcal`);
-        } catch (error) {
-            alert('Erro ao calcular: ' + error.message);
+    function handleCalculateNow() {
+        setErrorMessage('');
+        const breakdown = recalculateAll(profile, true);
+        if (!breakdown) {
+            setErrorMessage(
+                'Preencha Peso, Altura e Idade (ou Peso e % de Gordura Corporal) com valores válidos para calcular.'
+            );
+            return;
         }
-        setLoading(false);
+
+        const { bmrResult, calorieResult } = breakdown;
+        const formulaLabel = bmrResult.formula === 'katch-mcardle' ? 'Katch-McArdle' : 'Mifflin-St Jeor';
+        setSuccessMessage(
+            `Metas calculadas (${formulaLabel})! TMB: ${bmrResult.bmr} kcal • TDEE: ${calorieResult.tdee} kcal • Meta Final: ${calorieResult.targetCalories} kcal`
+        );
+        setTimeout(() => setSuccessMessage(''), 4500);
+    }
+
+    function handleToggleManualMacros(checked) {
+        setErrorMessage('');
+        if (checked) {
+            setManualMacros(true);
+            return;
+        }
+        setManualMacros(false);
+        recalculateAll(profile, true);
+    }
+
+    function handleRecalculateAutoMacros() {
+        setErrorMessage('');
+        const breakdown = recalculateAll(profile, true);
+        if (!breakdown) {
+            setErrorMessage(
+                'Preencha Peso, Altura e Idade (ou Peso e % de Gordura Corporal) para recalcular automaticamente.'
+            );
+            return;
+        }
+        setSuccessMessage('Metas de macros, fibras e água recalculadas automaticamente!');
+        setTimeout(() => setSuccessMessage(''), 3000);
     }
 
     async function handleSave(e) {
         e.preventDefault();
+        if (!currentUser) return;
+
         setLoading(true);
+        setErrorMessage('');
+
+        const resolvedTargetCalories = profile.targetCalories || profile.tmb || '';
+        const resolvedCalibratedWeight = profile.weight || profile.lastCalibratedWeight || '';
+        const profileToSave = {
+            ...profile,
+            startWeight: profile.startWeight || profile.weight,
+            tmb: resolvedTargetCalories,
+            targetCalories: resolvedTargetCalories,
+            lastCalibratedWeight: resolvedCalibratedWeight,
+            dietStartDate: profile.dietStartDate || (profile.goalType === 'cut' ? getLocalDateKey() : ''),
+        };
+
+        const macrosToSave = {
+            calories: macros.calories === '' ? '' : Number(macros.calories) || 0,
+            protein: macros.protein === '' ? '' : Number(macros.protein) || 0,
+            carbs: macros.carbs === '' ? '' : Number(macros.carbs) || 0,
+            fat: macros.fat === '' ? '' : Number(macros.fat) || 0,
+            fiber: macros.fiber === '' ? '' : Number(macros.fiber) || 0,
+            waterMl: macros.waterMl === '' ? '' : Number(macros.waterMl) || 0,
+        };
+
         try {
-            await setDoc(doc(db, 'users', currentUser.uid), {
-                profile,
-                macros,
-                updatedAt: new Date().toISOString()
-            }, { merge: true });
+            await setDoc(
+                doc(db, 'users', currentUser.uid),
+                {
+                    profile: profileToSave,
+                    macros: macrosToSave,
+                    manualMacros,
+                    lastCalibratedWeight: resolvedCalibratedWeight || null,
+                    updatedAt: new Date().toISOString(),
+                },
+                { merge: true }
+            );
+            setProfile(profileToSave);
+            setMacros(macrosToSave);
             setSuccessMessage('Configurações salvas com sucesso!');
             setTimeout(() => setSuccessMessage(''), 3000);
         } catch (error) {
-            console.error("Error saving settings:", error);
+            console.error('Error saving settings:', error);
+            setErrorMessage('Erro ao salvar configurações: ' + (error?.message || 'tente novamente.'));
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
     }
 
-    return (
-        <div className="space-y-6 max-w-4xl mx-auto pb-20">
+    const liveBreakdown = computeNutritionBreakdown(profile);
+    const displayBmr = liveBreakdown?.bmrResult.bmr ?? (profile.basal || null);
+    const displayTdee = liveBreakdown?.calorieResult.tdee ?? null;
+    const displayTarget = liveBreakdown?.calorieResult.targetCalories ?? (profile.tmb || profile.targetCalories || null);
+    const formulaLabel =
+        liveBreakdown?.bmrResult.formula === 'katch-mcardle' ? 'Katch-McArdle' : 'Mifflin-St Jeor';
+    const clampedToSafetyFloor = liveBreakdown?.calorieResult.clampedToSafetyFloor ?? false;
+    const minSafeCalories =
+        liveBreakdown?.calorieResult.minSafeCalories ?? (profile.gender === 'female' ? 1200 : 1500);
+    const usedAdjustedWeight = liveBreakdown?.macroResult.usedAdjustedWeight ?? false;
+    const referenceWeight = liveBreakdown?.macroResult.referenceWeight ?? null;
 
-            <div className="flex items-center justify-between">
+    return (
+        <div className="space-y-6 max-w-5xl mx-auto pb-20">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h1 className="text-2xl font-bold text-slate-900">Perfil e Metas</h1>
                     <p className="text-slate-500">Configure seus dados corporais e objetivos nutricionais</p>
                 </div>
                 <button
+                    type="button"
                     onClick={handleSave}
                     disabled={loading}
-                    className="flex items-center gap-2 bg-primary-600 hover:bg-primary-700 text-white px-6 py-2.5 rounded-xl font-medium transition-all shadow-lg shadow-primary-200 active:scale-95 disabled:opacity-70"
+                    className="flex items-center justify-center gap-2 bg-primary-600 hover:bg-primary-700 text-white px-6 py-2.5 rounded-xl font-medium transition-all shadow-lg shadow-primary-200 active:scale-95 disabled:opacity-70"
                 >
                     <Save size={20} />
                     {loading ? 'Salvando...' : 'Salvar Alterações'}
@@ -170,25 +373,33 @@ export default function Settings() {
             </div>
 
             {successMessage && (
-                <div className="bg-green-100 text-green-700 p-4 rounded-xl border border-green-200 animate-fade-in font-medium">
+                <div className="bg-green-100 text-green-700 p-4 rounded-xl border border-green-200 font-medium">
                     {successMessage}
                 </div>
             )}
 
-            <div className="grid md:grid-cols-2 gap-6">
+            {errorMessage && (
+                <div className="bg-red-50 text-red-700 p-4 rounded-xl border border-red-200 flex items-start gap-3 font-medium">
+                    <AlertTriangle size={20} className="shrink-0 mt-0.5 text-red-600" />
+                    <span>{errorMessage}</span>
+                </div>
+            )}
 
-                {/* Profile Card */}
+            <div className="grid md:grid-cols-2 gap-6">
+                {/* Left Card: Dados Pessoais & Estratégia */}
                 <div className="glass-card p-6 rounded-2xl space-y-6 h-fit">
                     <div className="flex items-center gap-3 text-slate-900 font-semibold text-lg border-b border-slate-100 pb-4">
                         <div className="p-2 bg-primary-100 text-primary-600 rounded-lg">
                             <User size={20} />
                         </div>
-                        Dados Pessoais
+                        Dados Pessoais & Estratégia
                     </div>
 
                     <div className="space-y-4">
                         <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">Nome de Exibição</label>
+                            <label className="block text-sm font-medium text-slate-700 mb-1">
+                                Nome de Exibição
+                            </label>
                             <input
                                 type="text"
                                 name="name"
@@ -201,9 +412,12 @@ export default function Settings() {
 
                         <div className="grid grid-cols-2 gap-4">
                             <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Peso (kg)</label>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Peso Atual (kg)
+                                </label>
                                 <input
                                     type="number"
+                                    step="0.1"
                                     name="weight"
                                     value={profile.weight}
                                     onChange={handleProfileChange}
@@ -212,7 +426,26 @@ export default function Settings() {
                                 />
                             </div>
                             <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Altura (cm)</label>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Peso Alvo (kg)
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.1"
+                                    name="targetWeight"
+                                    value={profile.targetWeight}
+                                    onChange={handleProfileChange}
+                                    className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none"
+                                    placeholder="Opcional"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Altura (cm)
+                                </label>
                                 <input
                                     type="number"
                                     name="height"
@@ -222,22 +455,26 @@ export default function Settings() {
                                     placeholder="175"
                                 />
                             </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-4">
                             <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Idade</label>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Idade
+                                </label>
                                 <input
                                     type="number"
                                     name="age"
                                     value={profile.age}
                                     onChange={handleProfileChange}
                                     className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none"
-                                    placeholder="25"
+                                    placeholder="28"
                                 />
                             </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4">
                             <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">Gênero</label>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Gênero
+                                </label>
                                 <select
                                     name="gender"
                                     value={profile.gender}
@@ -248,10 +485,31 @@ export default function Settings() {
                                     <option value="female">Feminino</option>
                                 </select>
                             </div>
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    % Gordura Corporal
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.1"
+                                    min="3"
+                                    max="60"
+                                    name="bodyFatPercent"
+                                    value={profile.bodyFatPercent}
+                                    onChange={handleProfileChange}
+                                    className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none"
+                                    placeholder="Ex: 22"
+                                />
+                                <p className="text-[11px] text-slate-500 mt-1">
+                                    Opcional — ativa fórmula Katch-McArdle
+                                </p>
+                            </div>
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">Nível de Atividade (Fator TDEE)</label>
+                            <label className="block text-sm font-medium text-slate-700 mb-1">
+                                Nível de Atividade (Fator TDEE)
+                            </label>
                             <select
                                 name="activityLevel"
                                 value={profile.activityLevel}
@@ -267,136 +525,376 @@ export default function Settings() {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">Objetivo Atual</label>
+                            <label className="block text-sm font-medium text-slate-700 mb-1">
+                                Objetivo Atual
+                            </label>
                             <select
                                 name="goalType"
                                 value={profile.goalType}
                                 onChange={handleProfileChange}
                                 className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none bg-white"
                             >
-                                <option value="cut">Emagrecer (-500kcal)</option>
+                                <option value="cut">Emagrecer</option>
                                 <option value="maintain">Manter Peso (Normocalórica)</option>
-                                <option value="bulk">Ganhar Massa (+300kcal)</option>
+                                <option value="bulk">Ganhar Massa (+300 kcal)</option>
                             </select>
+                        </div>
+
+                        {profile.goalType === 'cut' && (
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Percentual de Déficit
+                                </label>
+                                <select
+                                    name="deficitPercent"
+                                    value={profile.deficitPercent}
+                                    onChange={handleProfileChange}
+                                    className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none bg-white"
+                                >
+                                    <option value="15">15% Leve</option>
+                                    <option value="20">20% Moderado (Recomendado)</option>
+                                    <option value="25">25% Agressivo</option>
+                                </select>
+                            </div>
+                        )}
+
+                        {/* Diet Break Toggle */}
+                        <label className="flex items-start justify-between gap-4 p-4 rounded-xl border border-slate-200 bg-slate-50/80 cursor-pointer hover:bg-slate-50 transition-colors">
+                            <div className="flex items-start gap-3">
+                                <div className="p-2 rounded-lg bg-secondary-100 text-secondary-600 shrink-0 mt-0.5">
+                                    <PauseCircle size={18} />
+                                </div>
+                                <div>
+                                    <span className="block text-sm font-semibold text-slate-800">
+                                        Semana de Manutenção (Diet Break)
+                                    </span>
+                                    <span className="block text-xs text-slate-500 mt-0.5">
+                                        Define temporariamente sua meta para o TDEE de manutenção sem perder seu percentual de déficit configurado.
+                                    </span>
+                                </div>
+                            </div>
+                            <div className="relative inline-flex items-center shrink-0 mt-1">
+                                <input
+                                    type="checkbox"
+                                    name="dietBreakActive"
+                                    checked={Boolean(profile.dietBreakActive)}
+                                    onChange={handleProfileChange}
+                                    className="sr-only peer"
+                                />
+                                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-secondary-400 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-secondary-600" />
+                            </div>
+                        </label>
+
+                        <div className="grid grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Proteína (g/kg)
+                                </label>
+                                <select
+                                    name="proteinMult"
+                                    value={profile.proteinMult}
+                                    onChange={handleProfileChange}
+                                    className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none bg-white"
+                                >
+                                    <option value="1.4">1.4g/kg (Sedentário)</option>
+                                    <option value="1.6">1.6g/kg (Moderada)</option>
+                                    <option value="1.8">1.8g/kg (Alta)</option>
+                                    <option value="2.0">2.0g/kg (Hipertrofia/Cut)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Gordura (% Calorias)
+                                </label>
+                                <select
+                                    name="fatPercent"
+                                    value={profile.fatPercent}
+                                    onChange={handleProfileChange}
+                                    className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none bg-white"
+                                >
+                                    <option value="20">20% (Mais carbos)</option>
+                                    <option value="25">25% (Equilibrado)</option>
+                                    <option value="30">30% (Mais gordura)</option>
+                                </select>
+                            </div>
                         </div>
 
                         <div className="pt-2">
                             <button
                                 type="button"
-                                onClick={handleAiCalculate}
-                                disabled={loading}
-                                className="w-full bg-purple-100 hover:bg-purple-200 text-purple-700 font-medium py-3 rounded-xl transition-all flex items-center justify-center gap-2 border border-purple-200"
+                                onClick={handleCalculateNow}
+                                className="w-full bg-gradient-to-r from-secondary-600 to-purple-600 hover:from-secondary-700 hover:to-purple-700 text-white font-semibold py-3 rounded-xl transition-all flex items-center justify-center gap-2 shadow-lg shadow-secondary-200 active:scale-[0.99]"
                             >
-                                {loading ? <span className="animate-spin">✨</span> : <Sparkles size={18} />}
-                                Calcular Basal com IA
+                                <Sparkles size={18} />
+                                Calcular Metas Agora
                             </button>
                         </div>
 
-                        <div className="relative border-t border-slate-100 pt-4 mt-4">
-                            <label className="block text-sm font-medium text-slate-700 mb-1 flex justify-between">
-                                <span>Meta Calórica (TDEE)</span>
-                                <span className="text-xs text-slate-400 font-normal">Calculado ou Manual</span>
-                            </label>
-                            <input
-                                type="number"
-                                name="tmb"
-                                value={profile.tmb}
-                                onChange={handleProfileChange}
-                                className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none"
-                                placeholder="2000"
-                            />
+                        {/* Breakdown Summary Box */}
+                        <div className="glass-panel rounded-xl p-4 border border-slate-200/80 space-y-3">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                                    <Calculator size={14} className="text-primary-600" />
+                                    Resumo Energético
+                                </span>
+                                <div className="flex items-center gap-2">
+                                    {profile.dietBreakActive && (
+                                        <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                            Diet Break
+                                        </span>
+                                    )}
+                                    <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-primary-100 text-primary-700 border border-primary-200">
+                                        Fórmula: {formulaLabel}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 text-center">
+                                <div className="bg-white/80 rounded-lg p-2.5 border border-slate-100">
+                                    <span className="block text-[11px] text-slate-500 font-medium">
+                                        TMB (Basal)
+                                    </span>
+                                    <span className="block text-base font-bold text-slate-800 mt-0.5">
+                                        {displayBmr ? `${displayBmr} kcal` : '—'}
+                                    </span>
+                                </div>
+                                <div className="bg-white/80 rounded-lg p-2.5 border border-slate-100">
+                                    <span className="block text-[11px] text-slate-500 font-medium">
+                                        TDEE (Gasto Total)
+                                    </span>
+                                    <span className="block text-base font-bold text-slate-800 mt-0.5">
+                                        {displayTdee ? `${displayTdee} kcal` : '—'}
+                                    </span>
+                                </div>
+                                <div className="bg-primary-50/90 rounded-lg p-2.5 border border-primary-200">
+                                    <span className="block text-[11px] text-primary-700 font-semibold">
+                                        Meta Diária Final
+                                    </span>
+                                    <span className="block text-base font-bold text-primary-700 mt-0.5">
+                                        {displayTarget ? `${displayTarget} kcal` : '—'}
+                                    </span>
+                                </div>
+                            </div>
                         </div>
 
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">Multiplicador de Proteína</label>
-                            <select
-                                name="proteinMult"
-                                value={profile.proteinMult}
-                                onChange={handleProfileChange}
-                                className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none bg-white"
-                            >
-                                <option value="1.4">1.4g/kg (Sedentário)</option>
-                                <option value="1.6">1.6g/kg (Atividade Moderada)</option>
-                                <option value="1.8">1.8g/kg (Atividade Alta)</option>
-                                <option value="2.0">2.0g/kg (Atleta/Hipertrofia)</option>
-                            </select>
-                            <p className="text-xs text-slate-500 mt-1">Define quanto de proteína você ingere por kg.</p>
-                        </div>
+                        {clampedToSafetyFloor && (
+                            <div className="bg-amber-50 text-amber-800 p-3.5 rounded-xl border border-amber-200 flex items-start gap-2.5 text-xs leading-relaxed">
+                                <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600" />
+                                <span>
+                                    Piso clínico de segurança aplicado ({minSafeCalories} kcal — 1200 feminino / 1500 masculino) para proteger sua saúde metabólica.
+                                </span>
+                            </div>
+                        )}
                     </div>
                 </div>
 
-                {/* Macros Card */}
-                <div className="glass-card p-6 rounded-2xl space-y-6 h-fit effect-shine">
+                {/* Right Card: Metas de Macronutrientes, Fibras e Água */}
+                <div className="glass-card p-6 rounded-2xl space-y-6 h-fit">
                     <div className="flex items-center gap-3 text-slate-900 font-semibold text-lg border-b border-slate-100 pb-4">
                         <div className="p-2 bg-secondary-100 text-secondary-600 rounded-lg">
                             <Target size={20} />
                         </div>
-                        Metas de Macronutrientes
+                        Metas de Macronutrientes, Fibras e Água
                     </div>
 
-                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-100">
-                        <div className="flex items-center gap-2 text-sm text-slate-600 mb-2">
-                            <Calculator size={16} />
-                            <span>Cálculo Automático</span>
+                    {/* Manual Mode Toggle Card */}
+                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-200/80 space-y-3">
+                        <div className="flex items-center justify-between gap-3">
+                            <div>
+                                <span className="block text-sm font-semibold text-slate-800">
+                                    Modo Manual
+                                </span>
+                                <span className="block text-xs text-slate-500">
+                                    {manualMacros
+                                        ? 'Ativo: edite P/C/G livremente; as calorias são recalculadas automaticamente.'
+                                        : 'Desativado: macros seguem automaticamente o cálculo do seu perfil.'}
+                                </span>
+                            </div>
+
+                            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input
+                                    type="checkbox"
+                                    checked={manualMacros}
+                                    onChange={(e) => handleToggleManualMacros(e.target.checked)}
+                                    className="sr-only peer"
+                                />
+                                <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-secondary-400 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-secondary-600" />
+                            </label>
                         </div>
-                        <p className="text-xs text-slate-500">
-                            Os valores abaixo são calculados automaticamente com base no seu peso e TDEE, mas você pode editá-los manualmente se preferir.
-                        </p>
+
+                        <button
+                            type="button"
+                            onClick={handleRecalculateAutoMacros}
+                            className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-secondary-200 bg-white hover:bg-secondary-50 text-secondary-700 text-xs font-semibold transition-colors"
+                        >
+                            <RefreshCw size={14} />
+                            Recalcular Automático
+                        </button>
                     </div>
+
+                    {usedAdjustedWeight && referenceWeight !== null && (
+                        <div className="bg-primary-50 text-primary-800 p-3.5 rounded-xl border border-primary-200 flex items-start gap-2.5 text-xs leading-relaxed">
+                            <Info size={16} className="shrink-0 mt-0.5 text-primary-600" />
+                            <span>
+                                Proteína e gordura foram calculadas usando <strong>{referenceWeight} kg</strong> (peso alvo/ajustado) em vez do peso atual para manter carboidratos e adesão sustentáveis na jornada.
+                            </span>
+                        </div>
+                    )}
 
                     <div className="space-y-4">
                         <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">Calorias Totais</label>
+                            <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center justify-between">
+                                <span>Calorias Totais</span>
+                                <span className="text-xs text-slate-400 font-normal">
+                                    {manualMacros ? '4×P + 4×C + 9×G' : 'Automático'}
+                                </span>
+                            </label>
                             <div className="relative">
                                 <input
                                     type="number"
                                     name="calories"
                                     value={macros.calories}
                                     onChange={handleMacroChange}
-                                    className="w-full px-4 py-2 pl-4 rounded-xl border border-slate-200 focus:ring-2 focus:ring-secondary-500 outline-none font-bold text-slate-800"
+                                    readOnly={!manualMacros}
+                                    className={`w-full px-4 py-2 pr-14 rounded-xl border border-slate-200 outline-none font-bold ${
+                                        manualMacros
+                                            ? 'bg-white text-slate-800 focus:ring-2 focus:ring-secondary-500'
+                                            : 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                                    }`}
+                                    placeholder="0"
                                 />
-                                <span className="absolute right-4 top-2 text-slate-400 text-sm font-medium">kcal</span>
+                                <span className="absolute right-4 top-2 text-slate-400 text-sm font-medium">
+                                    kcal
+                                </span>
                             </div>
                         </div>
 
                         <div className="grid grid-cols-3 gap-3">
                             <div className="space-y-1">
-                                <label className="text-xs font-semibold text-blue-600 uppercase">Proteína</label>
-                                <input
-                                    type="number"
-                                    name="protein"
-                                    value={macros.protein}
-                                    onChange={handleMacroChange}
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 outline-none"
-                                />
-                                <span className="text-xs text-slate-400">g</span>
+                                <label className="text-xs font-semibold text-blue-600 uppercase block">
+                                    Proteína
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        name="protein"
+                                        value={macros.protein}
+                                        onChange={handleMacroChange}
+                                        readOnly={!manualMacros}
+                                        className={`w-full px-3 py-2 pr-7 rounded-xl border border-slate-200 outline-none ${
+                                            manualMacros
+                                                ? 'bg-white text-slate-800 focus:ring-2 focus:ring-blue-500'
+                                                : 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                                        }`}
+                                        placeholder="0"
+                                    />
+                                    <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">
+                                        g
+                                    </span>
+                                </div>
                             </div>
+
                             <div className="space-y-1">
-                                <label className="text-xs font-semibold text-green-600 uppercase">Carboidratos</label>
-                                <input
-                                    type="number"
-                                    name="carbs"
-                                    value={macros.carbs}
-                                    onChange={handleMacroChange}
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-green-500 outline-none"
-                                />
-                                <span className="text-xs text-slate-400">g</span>
+                                <label className="text-xs font-semibold text-green-600 uppercase block">
+                                    Carboidratos
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        name="carbs"
+                                        value={macros.carbs}
+                                        onChange={handleMacroChange}
+                                        readOnly={!manualMacros}
+                                        className={`w-full px-3 py-2 pr-7 rounded-xl border border-slate-200 outline-none ${
+                                            manualMacros
+                                                ? 'bg-white text-slate-800 focus:ring-2 focus:ring-green-500'
+                                                : 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                                        }`}
+                                        placeholder="0"
+                                    />
+                                    <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">
+                                        g
+                                    </span>
+                                </div>
                             </div>
+
                             <div className="space-y-1">
-                                <label className="text-xs font-semibold text-yellow-600 uppercase">Gorduras</label>
-                                <input
-                                    type="number"
-                                    name="fat"
-                                    value={macros.fat}
-                                    onChange={handleMacroChange}
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-yellow-500 outline-none"
-                                />
-                                <span className="text-xs text-slate-400">g</span>
+                                <label className="text-xs font-semibold text-yellow-600 uppercase block">
+                                    Gorduras
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        name="fat"
+                                        value={macros.fat}
+                                        onChange={handleMacroChange}
+                                        readOnly={!manualMacros}
+                                        className={`w-full px-3 py-2 pr-7 rounded-xl border border-slate-200 outline-none ${
+                                            manualMacros
+                                                ? 'bg-white text-slate-800 focus:ring-2 focus:ring-yellow-500'
+                                                : 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                                        }`}
+                                        placeholder="0"
+                                    />
+                                    <span className="absolute right-2.5 top-2.5 text-xs text-slate-400">
+                                        g
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1">
+                                    Fibras (g)
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        name="fiber"
+                                        value={macros.fiber}
+                                        onChange={handleMacroChange}
+                                        readOnly={!manualMacros}
+                                        className={`w-full px-4 py-2 pr-10 rounded-xl border border-slate-200 outline-none ${
+                                            manualMacros
+                                                ? 'bg-white text-slate-800 focus:ring-2 focus:ring-secondary-500'
+                                                : 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                                        }`}
+                                        placeholder="25"
+                                    />
+                                    <span className="absolute right-3.5 top-2 text-slate-400 text-sm">
+                                        g
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center gap-1.5">
+                                    <Droplets size={14} className="text-primary-500" />
+                                    Água Diária (ml)
+                                </label>
+                                <div className="relative">
+                                    <input
+                                        type="number"
+                                        name="waterMl"
+                                        value={macros.waterMl}
+                                        onChange={handleMacroChange}
+                                        readOnly={!manualMacros}
+                                        className={`w-full px-4 py-2 pr-11 rounded-xl border border-slate-200 outline-none ${
+                                            manualMacros
+                                                ? 'bg-white text-slate-800 focus:ring-2 focus:ring-primary-500'
+                                                : 'bg-slate-50 text-slate-600 cursor-not-allowed'
+                                        }`}
+                                        placeholder="2500"
+                                    />
+                                    <span className="absolute right-3.5 top-2 text-slate-400 text-sm">
+                                        ml
+                                    </span>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
-
             </div>
         </div>
     );

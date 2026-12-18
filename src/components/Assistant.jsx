@@ -4,7 +4,15 @@ import { db } from '../firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import { Send, Bot, User as UserIcon, Loader2, Sparkles } from 'lucide-react';
 import { chatWithNutritionist } from '../services/ai';
+import { getLocalDateKey } from '../utils/date';
 import clsx from 'clsx';
+
+const QUICK_PROMPTS = [
+    'Bateu fome! O que comer com os macros que sobram?',
+    'Como está minha proteína e fibra hoje?',
+    'Tenho um churrasco no fim de semana, como compensar?',
+    'Sugira um jantar leve e que dê saciedade',
+];
 
 export default function Assistant() {
     const { currentUser } = useAuth();
@@ -18,67 +26,90 @@ export default function Assistant() {
         async function loadContext() {
             if (!currentUser) return;
 
-            const today = new Date().toISOString().split('T')[0];
+            const today = getLocalDateKey();
             const userRef = doc(db, 'users', currentUser.uid);
             const logRef = doc(db, 'users', currentUser.uid, 'days', today);
 
             try {
                 const [userSnap, logSnap] = await Promise.all([
                     getDoc(userRef),
-                    getDoc(logRef)
+                    getDoc(logRef),
                 ]);
 
-                const profile = userSnap.exists() ? userSnap.data().profile : {};
-                const goals = userSnap.exists() ? userSnap.data().macros : {};
-                const consumed = logSnap.exists() ? logSnap.data().totals : { calories: 0 };
+                const userData = userSnap.exists() ? userSnap.data() || {} : {};
+                const profile = userData.profile || {};
+                const goals = userData.macros || {};
 
-                setUserContext({ profile, goals, consumed });
+                const logData = logSnap.exists() ? logSnap.data() || {} : {};
+                const consumed = logData.totals || { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
+                const entries = Array.isArray(logData.entries) ? logData.entries : [];
+
+                setUserContext({ profile, goals, consumed, entries });
+
+                const targetKcal = Number(goals.calories || profile.targetCalories || profile.tmb || 2000) || 2000;
 
                 // Initial greeting
                 setMessages([
                     {
                         role: 'model',
-                        text: `Olá ${profile.name || 'Nutri'}! Sou seu assistente nutricional. Vi que você consumiu ${consumed?.calories || 0} calorias hoje. Como posso te ajudar a atingir sua meta de ${profile.tmb || goals.calories || 2000} kcal?`
-                    }
+                        text: `Olá ${profile.name || 'Nutri'}! Sou seu assistente nutricional. Vi que você consumiu ${consumed?.calories || 0} calorias hoje. Como posso te ajudar a atingir sua meta de ${targetKcal} kcal?`,
+                    },
                 ]);
             } catch (error) {
                 console.error("Error loading context:", error);
+                setUserContext({
+                    profile: {},
+                    goals: {},
+                    consumed: { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 },
+                    entries: [],
+                });
+                setMessages([
+                    {
+                        role: 'model',
+                        text: 'Olá! Sou seu assistente nutricional. Como posso te ajudar hoje?',
+                    },
+                ]);
             }
         }
         loadContext();
     }, [currentUser]);
 
     useEffect(() => {
-        scrollToBottom();
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, [messages]);
 
-    function scrollToBottom() {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
+    async function sendMessageText(rawText) {
+        const userMessage = String(rawText || '').trim();
+        if (!userMessage || loading) return;
 
-    async function handleSend(e) {
-        e.preventDefault();
-        if (!input.trim() || loading) return;
-
-        const userMessage = input.trim();
         setInput('');
-        setMessages(prev => [...prev, { role: 'user', text: userMessage }]);
+        const previousMessages = messages;
+        setMessages((prev) => [...prev, { role: 'user', text: userMessage }]);
         setLoading(true);
 
         try {
             // Format history for Gemini (excluding the last user message we just added visually)
-            const history = messages.map(m => ({
+            const history = previousMessages.map((m) => ({
                 role: m.role,
-                parts: [{ text: m.text }]
+                parts: [{ text: m.text }],
             }));
 
             const responseText = await chatWithNutritionist(history, userMessage, userContext);
-
-            setMessages(prev => [...prev, { role: 'model', text: responseText }]);
+            setMessages((prev) => [...prev, { role: 'model', text: responseText }]);
         } catch (error) {
-            setMessages(prev => [...prev, { role: 'model', text: "Desculpe, tive um problema ao processar sua resposta. Tente novamente." }]);
+            console.error("Assistant error:", error);
+            setMessages((prev) => [
+                ...prev,
+                { role: 'model', text: 'Desculpe, tive um problema ao processar sua resposta. Tente novamente.' },
+            ]);
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
+    }
+
+    async function handleSend(e) {
+        e.preventDefault();
+        await sendMessageText(input);
     }
 
     return (
@@ -120,7 +151,7 @@ export default function Assistant() {
 
                             <div
                                 className={clsx(
-                                    "p-3.5 rounded-2xl text-sm leading-relaxed shadow-sm",
+                                    "p-3.5 rounded-2xl text-sm leading-relaxed shadow-sm whitespace-pre-wrap",
                                     isUser
                                         ? "bg-slate-800 text-white rounded-tr-sm"
                                         : "bg-white text-slate-700 border border-slate-100 rounded-tl-sm"
@@ -149,8 +180,25 @@ export default function Assistant() {
                 <div ref={messagesEndRef} />
             </div>
 
+            {/* Quick-Prompt Chips */}
+            <div className="px-4 pt-2.5 pb-1 bg-white/40 border-t border-white/20 backdrop-blur-md">
+                <div className="flex gap-2 overflow-x-auto pb-1.5">
+                    {QUICK_PROMPTS.map((promptText) => (
+                        <button
+                            key={promptText}
+                            type="button"
+                            disabled={loading}
+                            onClick={() => sendMessageText(promptText)}
+                            className="flex-shrink-0 text-xs font-medium px-3 py-1.5 rounded-full bg-white hover:bg-purple-50 text-purple-700 border border-purple-200 shadow-sm transition-colors disabled:opacity-50"
+                        >
+                            {promptText}
+                        </button>
+                    ))}
+                </div>
+            </div>
+
             {/* Input Area */}
-            <form onSubmit={handleSend} className="p-4 bg-white/50 border-t border-white/20 backdrop-blur-md">
+            <form onSubmit={handleSend} className="p-4 pt-2 bg-white/50 backdrop-blur-md">
                 <div className="flex gap-2">
                     <input
                         value={input}
