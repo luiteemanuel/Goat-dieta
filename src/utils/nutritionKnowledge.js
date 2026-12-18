@@ -138,20 +138,34 @@ function toNum(value, fallback = 0) {
 
 /**
  * Builds a complete, null-safe 360-degree summary of the user's diet state.
+ * Idempotent: if called with an already-built summary object, returns it intact.
  */
-export function buildAgentContextSummary({
-  profile = {},
-  goals = {},
-  todayLog = {},
-  weekLogs = {},
-  weekDateKeys = [],
-  weights = [],
-  checkIns = [],
-  plannedEvent = null,
-  savedMealPlan = null,
-  agentMemory = '',
-  todayKey = getLocalDateKey(),
-} = {}) {
+export function buildAgentContextSummary(input = {}) {
+  if (
+    input &&
+    typeof input === 'object' &&
+    input.goals &&
+    input.consumed &&
+    input.remaining &&
+    input.weightStats &&
+    input.weeklyBank
+  ) {
+    return input;
+  }
+
+  const {
+    profile = {},
+    goals = {},
+    todayLog = {},
+    weekLogs = {},
+    weekDateKeys = [],
+    weights = [],
+    checkIns = [],
+    plannedEvent = null,
+    savedMealPlan = null,
+    agentMemory = '',
+    todayKey = getLocalDateKey(),
+  } = input || {};
   const safeProfile = profile && typeof profile === 'object' ? profile : {};
   const safeGoals = goals && typeof goals === 'object' ? goals : {};
   const safeLog = todayLog && typeof todayLog === 'object' ? todayLog : {};

@@ -7,10 +7,26 @@ import {
     sanitizeAgentAction,
 } from "../utils/nutritionKnowledge";
 import { getLocalDateKey } from "../utils/date";
+import {
+    formatGeminiError,
+    getGeminiModelCandidates,
+    isModelFallbackError,
+    isToolUnsupportedError,
+    normalizeGeminiHistory,
+} from "../utils/aiHelpers";
 
-const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
+const API_KEY = typeof import.meta.env.VITE_GEMINI_API_KEY === "string"
+    ? import.meta.env.VITE_GEMINI_API_KEY.trim()
+    : "";
+const CONFIGURED_MODEL = typeof import.meta.env.VITE_GEMINI_MODEL === "string"
+    ? import.meta.env.VITE_GEMINI_MODEL.trim()
+    : "";
 
-if (!API_KEY) {
+export function isGeminiConfigured() {
+    return Boolean(API_KEY && API_KEY !== "invalid_key");
+}
+
+if (!isGeminiConfigured()) {
     console.warn("VITE_GEMINI_API_KEY is missing in environment variables. AI features require a valid key.");
 }
 
@@ -24,14 +40,41 @@ function parseJsonResponse(text) {
     return JSON.parse(jsonString);
 }
 
+async function runWithModelFallback(executor) {
+    if (!isGeminiConfigured()) {
+        throw new Error(formatGeminiError(null, false));
+    }
+
+    const candidates = getGeminiModelCandidates(CONFIGURED_MODEL);
+    let lastError = null;
+
+    for (let i = 0; i < candidates.length; i += 1) {
+        const modelName = candidates[i];
+        try {
+            return await executor(modelName);
+        } catch (error) {
+            lastError = error;
+            const hasNext = i < candidates.length - 1;
+            if (hasNext && isModelFallbackError(error)) {
+                console.warn(`Gemini model "${modelName}" failed (${error?.message}). Trying fallback...`);
+                continue;
+            }
+            throw error;
+        }
+    }
+
+    throw lastError;
+}
+
 /**
  * Analyzes food description and/or meal/nutrition-label image using Brazilian TACO/TBCA standards.
  */
 export async function analyzeFood(description = "", imageData = null) {
     try {
-        const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+        return await runWithModelFallback(async (modelName) => {
+            const model = genAI.getGenerativeModel({ model: modelName });
 
-        const prompt = `
+            const prompt = `
       Analise o alimento, refeição ou rótulo nutricional abaixo (texto e/ou imagem) e retorne uma estimativa nutricional precisa em formato JSON.
       Use como referência principal a Tabela TACO/TBCA (Brasil).
       Atenção à distinção entre alimento CRU e COZIDO/PRONTO PARA CONSUMO: se o usuário não especificar "cru", assuma preparo padrão pronto para consumo (ex: arroz cozido, frango grelhado).
@@ -49,67 +92,41 @@ export async function analyzeFood(description = "", imageData = null) {
       }
     `;
 
-        const contentParts = imageData?.base64
-            ? [
-                  prompt,
-                  {
-                      inlineData: {
-                          data: imageData.base64,
-                          mimeType: imageData.mimeType || "image/jpeg",
+            const contentParts = imageData?.base64
+                ? [
+                      prompt,
+                      {
+                          inlineData: {
+                              data: imageData.base64,
+                              mimeType: imageData.mimeType || "image/jpeg",
+                          },
                       },
-                  },
-              ]
-            : prompt;
+                  ]
+                : prompt;
 
-        const result = await model.generateContent(contentParts);
-        const response = await result.response;
-        const parsed = parseJsonResponse(response.text());
-        const normalized = normalizeMealMacros(parsed);
+            const result = await model.generateContent(contentParts);
+            const response = await result.response;
+            const parsed = parseJsonResponse(response.text());
+            const normalized = normalizeMealMacros(parsed);
 
-        return {
-            name: parsed.name || description || "Refeição analisada",
-            amount: parsed.amount || "1 porção",
-            calories: normalized.calories,
-            protein: normalized.protein,
-            carbs: normalized.carbs,
-            fat: normalized.fat,
-            fiber: normalized.fiber,
-            calorieWarning: normalized.calorieWarning,
-        };
+            return {
+                name: parsed.name || description || "Refeição analisada",
+                amount: parsed.amount || "1 porção",
+                calories: normalized.calories,
+                protein: normalized.protein,
+                carbs: normalized.carbs,
+                fat: normalized.fat,
+                fiber: normalized.fiber,
+                calorieWarning: normalized.calorieWarning,
+            };
+        });
     } catch (error) {
         console.error("Gemini Analysis Error:", error);
+        if (!isGeminiConfigured()) {
+            throw new Error(formatGeminiError(error, false));
+        }
         throw new Error("Não foi possível analisar o alimento.");
     }
-}
-
-function normalizeGeminiHistory(history = []) {
-    const raw = (Array.isArray(history) ? history : [])
-        .filter((item) => item && (item.role === "user" || item.role === "model"))
-        .map((item) => ({
-            role: item.role,
-            parts: Array.isArray(item.parts)
-                ? item.parts
-                : [{ text: String(item.text || "").trim() }],
-        }))
-        .filter((item) => item.parts.some((p) => p?.text && p.text.trim().length > 0));
-
-    // Gemini startChat requires history to begin with a 'user' message
-    while (raw.length > 0 && raw[0].role !== "user") {
-        raw.shift();
-    }
-
-    // Collapse consecutive same-role messages cleanly
-    const normalized = [];
-    for (const entry of raw) {
-        const prev = normalized[normalized.length - 1];
-        if (prev && prev.role === entry.role) {
-            prev.parts = [...prev.parts, ...entry.parts];
-        } else {
-            normalized.push({ role: entry.role, parts: [...entry.parts] });
-        }
-    }
-
-    return normalized;
 }
 
 /**
@@ -120,16 +137,7 @@ export async function chatWithNutritionist(history, message, userContext, imageD
     try {
         const agentContext = buildAgentContextSummary(userContext || {});
         const systemInstruction = buildAgentSystemInstruction(agentContext);
-
-        const model = genAI.getGenerativeModel({
-            model: "gemini-2.0-flash",
-            systemInstruction,
-            tools: [{ functionDeclarations: AGENT_TOOL_DECLARATIONS }],
-        });
-
-        const chat = model.startChat({
-            history: normalizeGeminiHistory(history),
-        });
+        const normalizedHistory = normalizeGeminiHistory(history);
 
         const messageParts = imageData?.base64
             ? [
@@ -144,11 +152,32 @@ export async function chatWithNutritionist(history, message, userContext, imageD
               ]
             : String(message || "").trim();
 
-        const result = await chat.sendMessage(messageParts);
-        const response = await result.response;
+        const response = await runWithModelFallback(async (modelName) => {
+            const sendWithConfig = async (useTools) => {
+                const model = genAI.getGenerativeModel({
+                    model: modelName,
+                    systemInstruction,
+                    ...(useTools ? { tools: [{ functionDeclarations: AGENT_TOOL_DECLARATIONS }] } : {}),
+                });
+                const chat = model.startChat({ history: normalizedHistory });
+                const result = await chat.sendMessage(messageParts);
+                return result.response;
+            };
+
+            try {
+                return await sendWithConfig(true);
+            } catch (err) {
+                if (isToolUnsupportedError(err)) {
+                    console.warn(`Model "${modelName}" rejected tools schema; retrying without tools.`);
+                    return await sendWithConfig(false);
+                }
+                throw err;
+            }
+        });
 
         const todayKey = agentContext.todayKey || getLocalDateKey();
-        const rawCalls = typeof response.functionCalls === "function" ? response.functionCalls() || [] : [];
+        const rawCalls =
+            typeof response.functionCalls === "function" ? response.functionCalls() || [] : [];
         const actions = rawCalls
             .map((call) => sanitizeAgentAction(call, todayKey))
             .filter(Boolean);
@@ -171,27 +200,28 @@ export async function chatWithNutritionist(history, message, userContext, imageD
         };
     } catch (error) {
         console.error("Gemini Chat Error:", error);
-        throw new Error("Erro ao conectar com o assistente.");
+        throw new Error(formatGeminiError(error, isGeminiConfigured()));
     }
 }
 
 export async function generateMealPlan(macros, profile, preferences = "") {
     try {
-        const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+        return await runWithModelFallback(async (modelName) => {
+            const model = genAI.getGenerativeModel({ model: modelName });
 
-        const goalLabel =
-            profile?.dietBreakActive
-                ? "Diet Break (Manutenção)"
-                : profile?.goalType === "cut"
-                  ? "Emagrecer"
-                  : profile?.goalType === "bulk"
-                    ? "Ganhar massa"
-                    : "Manter peso";
+            const goalLabel =
+                profile?.dietBreakActive
+                    ? "Diet Break (Manutenção)"
+                    : profile?.goalType === "cut"
+                      ? "Emagrecer"
+                      : profile?.goalType === "bulk"
+                        ? "Ganhar massa"
+                        : "Manter peso";
 
-        const calorieGoal =
-            macros?.calories || profile?.targetCalories || profile?.tmb || 2000;
+            const calorieGoal =
+                macros?.calories || profile?.targetCalories || profile?.tmb || 2000;
 
-        const prompt = `
+            const prompt = `
 Você é um nutricionista especialista. Gere um cardápio diário completo para uma pessoa com as seguintes metas nutricionais:
 
 - Calorias totais: ${calorieGoal} kcal
@@ -229,26 +259,30 @@ Retorne APENAS o JSON no seguinte formato, sem markdown ou explicações:
 }
         `;
 
-        const result = await model.generateContent(prompt);
-        const response = await result.response;
-        const parsed = parseJsonResponse(response.text());
+            const result = await model.generateContent(prompt);
+            const response = await result.response;
+            const parsed = parseJsonResponse(response.text());
 
-        const meals = (Array.isArray(parsed.meals) ? parsed.meals : []).map((m) => ({
-            ...m,
-            foods: Array.isArray(m.foods) ? m.foods : [],
-            macros: normalizeMealMacros(m.macros || {}),
-        }));
+            const meals = (Array.isArray(parsed.meals) ? parsed.meals : []).map((m) => ({
+                ...m,
+                foods: Array.isArray(m.foods) ? m.foods : [],
+                macros: normalizeMealMacros(m.macros || {}),
+            }));
 
-        // Compute totals deterministically in JS rather than trusting LLM arithmetic
-        const totals = sumMealTotals(meals);
+            // Compute totals deterministically in JS rather than trusting LLM arithmetic
+            const totals = sumMealTotals(meals);
 
-        return {
-            meals,
-            totals,
-            tip: parsed.tip || "",
-        };
+            return {
+                meals,
+                totals,
+                tip: parsed.tip || "",
+            };
+        });
     } catch (error) {
         console.error("Meal Plan Generation Error:", error);
+        if (!isGeminiConfigured()) {
+            throw new Error(formatGeminiError(error, false));
+        }
         throw new Error("Não foi possível gerar o cardápio. Tente novamente.");
     }
 }

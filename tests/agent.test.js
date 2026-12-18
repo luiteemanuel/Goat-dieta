@@ -8,6 +8,14 @@ import {
   sanitizeAgentAction,
 } from '../src/utils/nutritionKnowledge.js';
 import { parseSimpleMarkdown } from '../src/utils/markdown.js';
+import {
+  DEFAULT_GEMINI_MODELS,
+  getGeminiModelCandidates,
+  normalizeGeminiHistory,
+  isModelFallbackError,
+  isToolUnsupportedError,
+  formatGeminiError,
+} from '../src/utils/aiHelpers.js';
 
 describe('AGENT_TOOL_DECLARATIONS & NUTRITION_KNOWLEDGE_BASE', () => {
   it('defines all 6 agent tools with expected names and required parameters', () => {
@@ -672,5 +680,87 @@ describe('parseSimpleMarkdown', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('buildAgentContextSummary idempotency', () => {
+  it('returns an already-built agentContext intact without wiping telemetry', () => {
+    const built = buildAgentContextSummary({
+      todayKey: '2026-12-18',
+      profile: { name: 'Luite', weight: 98, startWeight: 105, targetWeight: 85, goalType: 'cut' },
+      goals: { calories: 2000, protein: 170, carbs: 190, fat: 60, fiber: 28, waterMl: 3400 },
+      todayLog: {
+        totals: { calories: 950, protein: 80, carbs: 90, fat: 25, fiber: 12 },
+        entries: [{ id: '1', name: 'Almoço', time: '12:30', macros: { calories: 950 } }],
+        waterMl: 1500,
+        steps: 6200,
+      },
+      weights: [{ date: '2026-12-18', weight: 98 }],
+      checkIns: [{ date: '2026-12-17', hunger: 3, energy: 4, adherence: 90 }],
+      savedMealPlan: {
+        meals: [{ meal: 'Café', time: '07:00', macros: { calories: 400 }, foods: [{ name: 'Ovo', amount: '2 un' }] }],
+      },
+      agentMemory: 'Treino às 18h',
+    });
+
+    const rewrapped = buildAgentContextSummary(built);
+    assert.deepEqual(rewrapped, built);
+    assert.equal(rewrapped.consumed.calories, 950);
+    assert.equal(rewrapped.remaining.calories, 1050);
+    assert.equal(rewrapped.entries.length, 1);
+    assert.equal(rewrapped.weightStats.currentWeight, 98);
+    assert.equal(rewrapped.recentCheckIn.adherence, 90);
+    assert.equal(rewrapped.savedMealPlanSummary.length, 1);
+    assert.equal(rewrapped.agentMemory, 'Treino às 18h');
+  });
+});
+
+describe('aiHelpers', () => {
+  it('getGeminiModelCandidates puts configured model first and deduplicates defaults', () => {
+    assert.deepEqual(getGeminiModelCandidates(''), DEFAULT_GEMINI_MODELS);
+    assert.deepEqual(getGeminiModelCandidates('gemini-2.5-pro'), [
+      'gemini-2.5-pro',
+      ...DEFAULT_GEMINI_MODELS,
+    ]);
+    assert.deepEqual(getGeminiModelCandidates('gemini-2.0-flash'), [
+      'gemini-2.0-flash',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+    ]);
+  });
+
+  it('normalizeGeminiHistory strips leading model, collapses consecutive roles, and drops trailing user turn', () => {
+    const history = [
+      { role: 'model', parts: [{ text: 'Olá inicial' }] },
+      { role: 'user', parts: [{ text: 'Oi' }] },
+      { role: 'user', parts: [{ text: 'Tudo bem?' }] },
+      { role: 'model', parts: [{ text: 'Tudo ótimo!' }] },
+      { role: 'user', parts: [{ text: 'Última sem resposta' }] },
+    ];
+
+    assert.deepEqual(normalizeGeminiHistory(history), [
+      { role: 'user', parts: [{ text: 'Oi' }, { text: 'Tudo bem?' }] },
+      { role: 'model', parts: [{ text: 'Tudo ótimo!' }] },
+    ]);
+
+    assert.deepEqual(
+      normalizeGeminiHistory([{ role: 'user', parts: [{ text: 'Só usuário' }] }]),
+      []
+    );
+  });
+
+  it('detects model fallback and tool schema errors without falling back on invalid keys', () => {
+    assert.equal(isModelFallbackError(new Error('404 models/gemini-2.0-flash is not found')), true);
+    assert.equal(isModelFallbackError(new Error('429 RESOURCE_EXHAUSTED quota exceeded')), true);
+    assert.equal(isModelFallbackError(new Error('API_KEY_INVALID: API key not valid')), false);
+    assert.equal(isToolUnsupportedError(new Error('400 Invalid function declaration schema')), true);
+    assert.equal(isToolUnsupportedError(new Error('API key not valid')), false);
+  });
+
+  it('formatGeminiError returns actionable Portuguese messages by error cause', () => {
+    assert.match(formatGeminiError(null, false), /VITE_GEMINI_API_KEY não configurada/);
+    assert.match(formatGeminiError(new Error('API_KEY_INVALID'), true), /inválida ou sem permissão/);
+    assert.match(formatGeminiError(new Error('429 quota exceeded'), true), /Limite de requisições/);
+    assert.match(formatGeminiError(new Error('404 model not found'), true), /Nenhum modelo Gemini/);
   });
 });
