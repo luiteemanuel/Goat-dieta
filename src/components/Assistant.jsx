@@ -21,7 +21,7 @@ import {
     ShieldCheck,
     AlertTriangle,
 } from 'lucide-react';
-import { chatWithNutritionist } from '../services/ai';
+import { chatWithNutritionist, isGeminiConfigured } from '../services/ai';
 import { getLocalDateKey, getWeekDateKeys, shiftDateKey } from '../utils/date';
 import {
     calculateBMR,
@@ -632,10 +632,12 @@ export default function Assistant() {
         isSendingRef.current = true;
 
         try {
-            const history = previousMessages.map((m) => ({
-                role: m.role,
-                parts: [{ text: m.text }],
-            }));
+            const history = previousMessages
+                .filter((m) => !String(m.id || '').startsWith('err-'))
+                .map((m) => ({
+                    role: m.role,
+                    parts: [{ text: m.text }],
+                }));
 
             const response = await chatWithNutritionist(
                 history,
@@ -655,13 +657,23 @@ export default function Assistant() {
 
             const nextMessages = [...optimisticMessages, modelMsg].slice(-30);
             setMessages(nextMessages);
-            await persistMessages(nextMessages);
+
+            try {
+                await persistMessages(nextMessages);
+            } catch (persistErr) {
+                console.error('Erro ao salvar histórico do Goat Coach:', persistErr);
+                setActionError(
+                    'Resposta gerada, mas não foi possível salvar o histórico no Firestore.'
+                );
+            }
         } catch (error) {
             console.error('Erro no Goat Coach:', error);
             const errorMsg = {
                 id: createMessageId('err'),
                 role: 'model',
-                text: 'Desculpe, tive um problema ao processar sua resposta. Tente novamente.',
+                text:
+                    error?.message ||
+                    'Desculpe, tive um problema ao processar sua resposta. Tente novamente.',
                 actions: [],
                 hasImage: false,
                 createdAt: new Date().toISOString(),
@@ -1017,6 +1029,16 @@ export default function Assistant() {
                         </button>
                     </div>
                 </form>
+            )}
+
+            {/* Missing Gemini Key Notice */}
+            {!isGeminiConfigured() && (
+                <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-800 flex items-center gap-2">
+                    <AlertTriangle size={14} className="flex-shrink-0 text-amber-600" />
+                    <span>
+                        <strong>VITE_GEMINI_API_KEY</strong> não encontrada no ambiente. Configure sua chave no arquivo <code className="font-mono">.env</code> (ou no painel de deploy) e reinicie o servidor para ativar o Goat Coach.
+                    </span>
+                </div>
             )}
 
             {/* Action / Feedback Banner */}
