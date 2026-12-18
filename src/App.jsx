@@ -14,6 +14,7 @@ import FoodLog from './components/FoodLog';
 
 import Assistant from './components/Assistant';
 import MealPlan from './components/MealPlan';
+import Progress from './components/Progress';
 
 // Placeholders for now
 
@@ -33,6 +34,7 @@ function App() {
               <Route path="log" element={<FoodLog />} />
               <Route path="assistant" element={<Assistant />} />
               <Route path="mealplan" element={<MealPlan />} />
+              <Route path="progress" element={<Progress />} />
               <Route path="settings" element={<Settings />} />
             </Route>
           </Routes>
