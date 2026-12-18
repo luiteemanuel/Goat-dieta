@@ -1,24 +1,31 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
-import { AuthProvider } from './contexts/AuthContext';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
 import Login from './components/Login';
 import Signup from './components/Signup';
-import PrivateRoute from './components/PrivateRoute';
-
+import LandingPage from './components/LandingPage';
 import Settings from './components/Settings';
-
 import Dashboard from './components/Dashboard';
-
 import FoodLog from './components/FoodLog';
-
 import Assistant from './components/Assistant';
 import MealPlan from './components/MealPlan';
 import Progress from './components/Progress';
-
-// Placeholders for now
-
 import ErrorBoundary from './components/ErrorBoundary';
+
+function RootRoute() {
+  const { currentUser } = useAuth();
+  const location = useLocation();
+
+  if (!currentUser) {
+    if (location.pathname === '/') {
+      return <LandingPage />;
+    }
+    return <Navigate to="/login" replace />;
+  }
+
+  return <Layout />;
+}
 
 function App() {
   return (
@@ -26,10 +33,11 @@ function App() {
       <Router>
         <AuthProvider>
           <Routes>
+            <Route path="/landing" element={<LandingPage />} />
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />
 
-            <Route path="/" element={<PrivateRoute><Layout /></PrivateRoute>}>
+            <Route path="/" element={<RootRoute />}>
               <Route index element={<Dashboard />} />
               <Route path="log" element={<FoodLog />} />
               <Route path="assistant" element={<Assistant />} />

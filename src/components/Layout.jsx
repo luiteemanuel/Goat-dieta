@@ -32,7 +32,7 @@ export default function Layout() {
     return (
         <div className="min-h-screen bg-slate-50 flex flex-col md:flex-row">
             {/* Compact Top Header (Mobile) */}
-            <header className="md:hidden sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+            <header className="md:hidden sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200 px-4 pb-3 pt-safe flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
                     <div className="bg-primary-600 p-1.5 rounded-xl text-white">
                         <img src="/goat-icon.png" alt="Goat Dieta" className="w-5 h-5 object-contain" />
@@ -105,7 +105,7 @@ export default function Layout() {
             </main>
 
             {/* Fixed Bottom Navigation (Mobile) */}
-            <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1 py-1.5">
+            <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur-md border-t border-slate-200 px-1 pt-1.5 pb-safe">
                 <div className="grid grid-cols-6 gap-1">
                     {navItems.map((item) => {
                         const Icon = item.icon;
