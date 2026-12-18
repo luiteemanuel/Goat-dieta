@@ -4,6 +4,7 @@ import {
   calculateBMR,
   calculateCalorieTarget,
   calculateMacros,
+  normalizeHeightCm,
   recalculateCaloriesFromMacros,
   validateMacroCalorieConsistency,
   normalizeMealMacros,
@@ -298,5 +299,52 @@ describe('Macro helpers and meal totals', () => {
       fat: 0,
       fiber: 0,
     });
+  });
+});
+
+describe('normalizeHeightCm & meters-input regression', () => {
+  it('converts meter values (<= 3) to centimeters and keeps cm values unchanged', () => {
+    assert.equal(normalizeHeightCm(1.74), 174);
+    assert.equal(normalizeHeightCm('1,74'), 174);
+    assert.equal(normalizeHeightCm(174), 174);
+    assert.equal(normalizeHeightCm(2.02), 202);
+    assert.equal(normalizeHeightCm(''), 0);
+    assert.equal(normalizeHeightCm(-1.7), 0);
+  });
+
+  it('computes accurate BMR, TDEE, and macros when user enters height 1.74 m (115 kg -> 95 kg, 27 yrs)', () => {
+    const bmrRes = calculateBMR({
+      weight: 115,
+      height: 1.74,
+      age: 27,
+      gender: 'male',
+    });
+    assert.equal(bmrRes.bmr, 2108); // 10*115 + 6.25*174 - 5*27 + 5 = 2107.5 -> 2108
+
+    const calRes = calculateCalorieTarget({
+      bmr: bmrRes.bmr,
+      activityLevel: 1.375,
+      goalType: 'cut',
+      deficitPercent: 20,
+      gender: 'male',
+    });
+    assert.equal(calRes.tdee, 2899); // round(2108 * 1.375) = 2899
+    assert.equal(calRes.targetCalories, 2319); // round(2899 * 0.8) = 2319
+    assert.equal(calRes.clampedToSafetyFloor, false);
+
+    const macroRes = calculateMacros({
+      weight: 115,
+      targetWeight: 95,
+      height: 1.74,
+      targetCalories: calRes.targetCalories,
+      proteinMult: 2.0,
+      fatPercent: 25,
+      gender: 'male',
+    });
+    assert.equal(macroRes.protein, 190);
+    assert.equal(macroRes.fat, 64);
+    assert.equal(macroRes.carbs, 246);
+    assert.equal(macroRes.fiber, 32);
+    assert.equal(macroRes.waterMl, 4025);
   });
 });

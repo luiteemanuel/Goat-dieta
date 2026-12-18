@@ -8,12 +8,26 @@ function toFiniteNumber(val, fallback = 0) {
 }
 
 /**
+ * Normalizes height input to centimeters.
+ * If height is entered in meters (e.g. 1.74 or "1,74", i.e. 0 < h <= 3), converts to cm (174).
+ */
+export function normalizeHeightCm(rawHeight) {
+  if (rawHeight === '' || rawHeight === null || rawHeight === undefined) return 0;
+  const normalized =
+    typeof rawHeight === 'string' ? rawHeight.trim().replace(',', '.') : rawHeight;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  if (num <= 3) return Math.round(num * 100);
+  return num;
+}
+
+/**
  * Calculates Basal Metabolic Rate (BMR) using Katch-McArdle (when body fat % is valid)
  * or Mifflin-St Jeor (recommended for overweight/general populations).
  */
 export function calculateBMR({ weight, height, age, gender = 'male', bodyFatPercent }) {
   const w = toFiniteNumber(weight, 0);
-  const h = toFiniteNumber(height, 0);
+  const h = normalizeHeightCm(height);
   const a = toFiniteNumber(age, 0);
   const bf = bodyFatPercent === '' || bodyFatPercent === null || bodyFatPercent === undefined
     ? NaN
@@ -104,7 +118,7 @@ export function calculateMacros({
 }) {
   const w = Math.max(0, toFiniteNumber(weight, 0));
   const tw = toFiniteNumber(targetWeight, 0);
-  const h = toFiniteNumber(height, 0);
+  const h = normalizeHeightCm(height);
   const cals = Math.max(0, toFiniteNumber(targetCalories, 0));
   const pMult = Math.max(0.8, toFiniteNumber(proteinMult, 2.0));
   const fPct = Math.min(50, Math.max(15, toFiniteNumber(fatPercent, 25)));
