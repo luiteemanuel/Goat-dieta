@@ -772,9 +772,21 @@ export default function LandingPage() {
 
             <footer className="border-t border-slate-200 bg-white/60 py-8 px-4 pb-safe">
                 <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-                    <div className="flex items-center gap-2 font-semibold text-slate-700">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 font-semibold text-slate-700">
                         <Utensils size={14} className="text-primary-600" />
                         <span>Goat Dieta • Nutrição Inteligente</span>
+                        <span className="text-slate-300">•</span>
+                        <span className="font-normal text-slate-500">
+                            Feito por{' '}
+                            <a
+                                href="https://luite.is-a.dev/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-primary-600 hover:text-primary-700 underline decoration-primary-300 underline-offset-2"
+                            >
+                                Luite
+                            </a>
+                        </span>
                     </div>
                     <p className="text-center sm:text-right">
                         Ferramenta de apoio nutricional. Para condições clínicas específicas,

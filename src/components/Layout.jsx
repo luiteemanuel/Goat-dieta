@@ -85,7 +85,7 @@ export default function Layout() {
                         })}
                     </div>
 
-                    <div className="p-4 border-t border-slate-100">
+                    <div className="p-4 border-t border-slate-100 space-y-2">
                         <button
                             onClick={handleLogout}
                             className="flex items-center gap-3 px-4 py-3 w-full rounded-xl text-slate-600 hover:bg-slate-50 hover:text-red-600 transition-colors font-medium"
@@ -93,6 +93,17 @@ export default function Layout() {
                             <LogOut size={20} />
                             Sair
                         </button>
+                        <p className="px-4 text-[11px] text-slate-400">
+                            Feito por{' '}
+                            <a
+                                href="https://luite.is-a.dev/"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-primary-600 hover:text-primary-700 hover:underline"
+                            >
+                                Luite
+                            </a>
+                        </p>
                     </div>
                 </div>
             </nav>
