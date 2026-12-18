@@ -1,5 +1,12 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { calculateBMR, normalizeMealMacros, sumMealTotals } from "../utils/nutrition";
+import {
+    AGENT_TOOL_DECLARATIONS,
+    buildAgentContextSummary,
+    buildAgentSystemInstruction,
+    sanitizeAgentAction,
+} from "../utils/nutritionKnowledge";
+import { getLocalDateKey } from "../utils/date";
 
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
 
@@ -75,92 +82,93 @@ export async function analyzeFood(description = "", imageData = null) {
     }
 }
 
-function translateGoal(profile = {}) {
-    if (profile.dietBreakActive) return "Diet Break (Manutenção temporária para recuperação metabólica)";
-    if (profile.goalType === "cut") return `Emagrecimento (Déficit de ${profile.deficitPercent || 20}%)`;
-    if (profile.goalType === "bulk") return "Ganho de massa muscular (Superávit)";
-    return "Manutenção de peso";
+function normalizeGeminiHistory(history = []) {
+    const raw = (Array.isArray(history) ? history : [])
+        .filter((item) => item && (item.role === "user" || item.role === "model"))
+        .map((item) => ({
+            role: item.role,
+            parts: Array.isArray(item.parts)
+                ? item.parts
+                : [{ text: String(item.text || "").trim() }],
+        }))
+        .filter((item) => item.parts.some((p) => p?.text && p.text.trim().length > 0));
+
+    // Gemini startChat requires history to begin with a 'user' message
+    while (raw.length > 0 && raw[0].role !== "user") {
+        raw.shift();
+    }
+
+    // Collapse consecutive same-role messages cleanly
+    const normalized = [];
+    for (const entry of raw) {
+        const prev = normalized[normalized.length - 1];
+        if (prev && prev.role === entry.role) {
+            prev.parts = [...prev.parts, ...entry.parts];
+        } else {
+            normalized.push({ role: entry.role, parts: [...entry.parts] });
+        }
+    }
+
+    return normalized;
 }
 
-export async function chatWithNutritionist(history, message, userContext) {
+/**
+ * Specialized Goat Coach agent with native systemInstruction, 360-degree live context,
+ * multimodal image input, and Gemini function calling for one-click app actions.
+ */
+export async function chatWithNutritionist(history, message, userContext, imageData = null) {
     try {
-        const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash" });
+        const agentContext = buildAgentContextSummary(userContext || {});
+        const systemInstruction = buildAgentSystemInstruction(agentContext);
 
-        const profile = userContext?.profile || {};
-        const goals = userContext?.goals || {};
-        const consumed = userContext?.consumed || {};
-        const entries = Array.isArray(userContext?.entries) ? userContext.entries : [];
-
-        const goalCalories = Number(goals.calories || profile.targetCalories || profile.tmb || 2000) || 2000;
-        const goalProtein = Number(goals.protein || 150) || 150;
-        const goalCarbs = Number(goals.carbs || 200) || 200;
-        const goalFat = Number(goals.fat || 60) || 60;
-        const goalFiber = Number(goals.fiber || 28) || 28;
-
-        const calsConsumed = Number(consumed.calories || 0);
-        const pConsumed = Number(consumed.protein || 0);
-        const cConsumed = Number(consumed.carbs || 0);
-        const fConsumed = Number(consumed.fat || 0);
-        const fibConsumed = Number(consumed.fiber || 0);
-
-        const remaining = {
-            calories: Math.max(0, goalCalories - calsConsumed),
-            protein: Math.max(0, goalProtein - pConsumed),
-            carbs: Math.max(0, goalCarbs - cConsumed),
-            fat: Math.max(0, goalFat - fConsumed),
-            fiber: Math.max(0, goalFiber - fibConsumed),
-        };
-
-        const mealsSummary =
-            entries.length > 0
-                ? entries
-                      .map(
-                          (e) =>
-                              `- ${e.time || "--:--"} | ${e.name} (${e.amount || "1 porção"}): ${e.macros?.calories || 0} kcal (P:${e.macros?.protein || 0}g C:${e.macros?.carbs || 0}g G:${e.macros?.fat || 0}g Fib:${e.macros?.fiber || 0}g)`
-                      )
-                      .join("\n")
-                : "Nenhuma refeição registrada hoje ainda.";
-
-        const systemInstruction = `
-      Você é um nutricionista IA experiente, empático e baseado em evidências (focado em sustentabilidade para perda de peso).
-
-      Dados do usuário:
-      - Peso atual: ${profile.weight || "?"} kg | Peso alvo: ${profile.targetWeight || "não definido"} kg
-      - TMB: ${profile.basal || "?"} kcal | Meta calórica diária: ${goalCalories} kcal
-      - Objetivo: ${translateGoal(profile)}
-
-      Consumo de Hoje vs Metas:
-      - Calorias: ${calsConsumed} / ${goalCalories} kcal (Restam: ${remaining.calories} kcal)
-      - Proteína: ${pConsumed} / ${goalProtein} g (Restam: ${remaining.protein} g)
-      - Carboidratos: ${cConsumed} / ${goalCarbs} g (Restam: ${remaining.carbs} g)
-      - Gorduras: ${fConsumed} / ${goalFat} g (Restam: ${remaining.fat} g)
-      - Fibras: ${fibConsumed} / ${goalFiber} g (Restam: ${remaining.fiber} g)
-
-      Refeições já registradas hoje:
-      ${mealsSummary}
-
-      Instruções:
-      - Responda em português do Brasil de forma concisa, prática e motivadora.
-      - Quando o usuário pedir sugestões de lanches ou receitas ou relatar fome, priorize alimentos com alta saciedade (proteína magra e fibras) que caibam exatamente nos macros restantes acima.
-    `;
-
-        const chat = model.startChat({
-            history: [
-                {
-                    role: "user",
-                    parts: [{ text: systemInstruction }],
-                },
-                {
-                    role: "model",
-                    parts: [{ text: "Entendido. Tenho todo o seu contexto nutricional de hoje. Como posso ajudar?" }],
-                },
-                ...(Array.isArray(history) ? history : []),
-            ],
+        const model = genAI.getGenerativeModel({
+            model: "gemini-2.0-flash",
+            systemInstruction,
+            tools: [{ functionDeclarations: AGENT_TOOL_DECLARATIONS }],
         });
 
-        const result = await chat.sendMessage(message);
+        const chat = model.startChat({
+            history: normalizeGeminiHistory(history),
+        });
+
+        const messageParts = imageData?.base64
+            ? [
+                  String(message || "").trim() ||
+                      "Analise esta imagem considerando minhas metas e consumo de hoje.",
+                  {
+                      inlineData: {
+                          data: imageData.base64,
+                          mimeType: imageData.mimeType || "image/jpeg",
+                      },
+                  },
+              ]
+            : String(message || "").trim();
+
+        const result = await chat.sendMessage(messageParts);
         const response = await result.response;
-        return response.text();
+
+        const todayKey = agentContext.todayKey || getLocalDateKey();
+        const rawCalls = typeof response.functionCalls === "function" ? response.functionCalls() || [] : [];
+        const actions = rawCalls
+            .map((call) => sanitizeAgentAction(call, todayKey))
+            .filter(Boolean);
+
+        let text = "";
+        try {
+            text = response.text() || "";
+        } catch {
+            text = "";
+        }
+
+        if (!text.trim() && actions.length > 0) {
+            const actionList = actions.map((a) => `- **${a.title}** (${a.summary})`).join("\n");
+            text = `Preparei ${actions.length === 1 ? "esta ação" : "estas ações"} para você confirmar:\n\n${actionList}`;
+        }
+
+        return {
+            text: text.trim() || "Entendido! Como posso ajudar com sua dieta agora?",
+            actions,
+        };
     } catch (error) {
         console.error("Gemini Chat Error:", error);
         throw new Error("Erro ao conectar com o assistente.");
@@ -180,10 +188,13 @@ export async function generateMealPlan(macros, profile, preferences = "") {
                     ? "Ganhar massa"
                     : "Manter peso";
 
+        const calorieGoal =
+            macros?.calories || profile?.targetCalories || profile?.tmb || 2000;
+
         const prompt = `
 Você é um nutricionista especialista. Gere um cardápio diário completo para uma pessoa com as seguintes metas nutricionais:
 
-- Calorias totais: ${macros?.calories || profile?.targetCalories || profile?.tmb || 2000} kcal
+- Calorias totais: ${calorieGoal} kcal
 - Proteína: ${macros?.protein || 150}g
 - Carboidratos: ${macros?.carbs || 200}g
 - Gorduras: ${macros?.fat || 60}g
