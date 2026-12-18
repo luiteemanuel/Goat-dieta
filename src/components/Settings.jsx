@@ -18,6 +18,7 @@ import {
     calculateBMR,
     calculateCalorieTarget,
     calculateMacros,
+    normalizeHeightCm,
     recalculateCaloriesFromMacros,
 } from '../utils/nutrition';
 import { getLocalDateKey } from '../utils/date';
@@ -80,9 +81,9 @@ function hasValidBmrInputs(profileData) {
 
     if (Number.isFinite(bf) && bf >= 3 && bf <= 60) return true;
 
-    const height = Number(profileData.height);
+    const height = normalizeHeightCm(profileData.height);
     const age = Number(profileData.age);
-    return Number.isFinite(height) && height > 0 && Number.isFinite(age) && age > 0;
+    return height > 0 && Number.isFinite(age) && age > 0;
 }
 
 function computeNutritionBreakdown(profileData) {
@@ -149,10 +150,14 @@ export default function Settings() {
                     const resolvedTmb = rawProfile.targetCalories || rawProfile.tmb || '';
                     const resolvedLastCalibrated =
                         rawProfile.lastCalibratedWeight || data.lastCalibratedWeight || '';
+                    const normalizedHeight = normalizeHeightCm(rawProfile.height);
+                    const loadedHeight =
+                        normalizedHeight > 0 ? String(normalizedHeight) : rawProfile.height || '';
 
-                    setProfile({
+                    const loadedProfile = {
                         ...DEFAULT_PROFILE,
                         ...rawProfile,
+                        height: loadedHeight,
                         tmb: rawProfile.tmb || resolvedTmb,
                         targetCalories: rawProfile.targetCalories || resolvedTmb,
                         lastCalibratedWeight: resolvedLastCalibrated,
@@ -161,14 +166,47 @@ export default function Settings() {
                         fatPercent: String(rawProfile.fatPercent ?? '25'),
                         proteinMult: String(rawProfile.proteinMult ?? '2.0'),
                         dietBreakActive: Boolean(rawProfile.dietBreakActive),
-                    });
+                    };
 
-                    setMacros({
-                        ...DEFAULT_MACROS,
-                        ...(data.macros || {}),
-                    });
+                    const isManual = Boolean(data.manualMacros);
+                    setManualMacros(isManual);
 
-                    setManualMacros(Boolean(data.manualMacros));
+                    // Self-heal stale broken BMR/macros if height was previously saved in meters (e.g. 1.74)
+                    const rawHeightNum = Number(String(rawProfile.height || '').replace(',', '.'));
+                    const heightWasInMeters =
+                        Number.isFinite(rawHeightNum) && rawHeightNum > 0 && rawHeightNum <= 3;
+                    const healedBreakdown =
+                        heightWasInMeters ? computeNutritionBreakdown(loadedProfile) : null;
+
+                    if (healedBreakdown) {
+                        setProfile({
+                            ...loadedProfile,
+                            basal: healedBreakdown.bmrResult.bmr,
+                            tmb: healedBreakdown.calorieResult.targetCalories,
+                            targetCalories: healedBreakdown.calorieResult.targetCalories,
+                        });
+                        if (!isManual) {
+                            setMacros({
+                                calories: healedBreakdown.macroResult.calories,
+                                protein: healedBreakdown.macroResult.protein,
+                                carbs: healedBreakdown.macroResult.carbs,
+                                fat: healedBreakdown.macroResult.fat,
+                                fiber: healedBreakdown.macroResult.fiber,
+                                waterMl: healedBreakdown.macroResult.waterMl,
+                            });
+                        } else {
+                            setMacros({
+                                ...DEFAULT_MACROS,
+                                ...(data.macros || {}),
+                            });
+                        }
+                    } else {
+                        setProfile(loadedProfile);
+                        setMacros({
+                            ...DEFAULT_MACROS,
+                            ...(data.macros || {}),
+                        });
+                    }
                 }
             } catch (error) {
                 console.error('Error loading settings:', error);
@@ -298,15 +336,25 @@ export default function Settings() {
         setLoading(true);
         setErrorMessage('');
 
-        const resolvedTargetCalories = profile.targetCalories || profile.tmb || '';
-        const resolvedCalibratedWeight = profile.weight || profile.lastCalibratedWeight || '';
+        const normalizedHeight = normalizeHeightCm(profile.height);
+        const normalizedProfile =
+            normalizedHeight > 0 && String(normalizedHeight) !== String(profile.height)
+                ? { ...profile, height: String(normalizedHeight) }
+                : profile;
+
+        const resolvedTargetCalories =
+            normalizedProfile.targetCalories || normalizedProfile.tmb || '';
+        const resolvedCalibratedWeight =
+            normalizedProfile.weight || normalizedProfile.lastCalibratedWeight || '';
         const profileToSave = {
-            ...profile,
-            startWeight: profile.startWeight || profile.weight,
+            ...normalizedProfile,
+            startWeight: normalizedProfile.startWeight || normalizedProfile.weight,
             tmb: resolvedTargetCalories,
             targetCalories: resolvedTargetCalories,
             lastCalibratedWeight: resolvedCalibratedWeight,
-            dietStartDate: profile.dietStartDate || (profile.goalType === 'cut' ? getLocalDateKey() : ''),
+            dietStartDate:
+                normalizedProfile.dietStartDate ||
+                (normalizedProfile.goalType === 'cut' ? getLocalDateKey() : ''),
         };
 
         const macrosToSave = {
@@ -448,12 +496,28 @@ export default function Settings() {
                                 </label>
                                 <input
                                     type="number"
+                                    step="any"
                                     name="height"
                                     value={profile.height}
                                     onChange={handleProfileChange}
+                                    onBlur={() => {
+                                        const rawNum = Number(String(profile.height || '').replace(',', '.'));
+                                        if (Number.isFinite(rawNum) && rawNum > 0 && rawNum <= 3) {
+                                            recalculateAll(
+                                                { ...profile, height: String(normalizeHeightCm(rawNum)) },
+                                                false
+                                            );
+                                        }
+                                    }}
                                     className="w-full px-4 py-2 rounded-xl border border-slate-200 focus:ring-2 focus:ring-primary-500 outline-none"
                                     placeholder="175"
                                 />
+                                {Number(String(profile.height || '').replace(',', '.')) > 0 &&
+                                Number(String(profile.height || '').replace(',', '.')) <= 3 && (
+                                    <p className="text-[11px] text-primary-600 mt-1">
+                                        Valor em metros detectado — usando {normalizeHeightCm(profile.height)} cm no cálculo.
+                                    </p>
+                                )}
                             </div>
                             <div>
                                 <label className="block text-sm font-medium text-slate-700 mb-1">
