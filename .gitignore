@@ -24,3 +24,12 @@ dist-ssr
 *.sw?
 .env
 .env.local
+
+# Capacitor native build artifacts
+ios/App/Pods/
+ios/App/build/
+ios/DerivedData/
+*.xcuserdata
+*.xcworkspace/xcuserdata/
+android/app/build/
+android/.gradle/

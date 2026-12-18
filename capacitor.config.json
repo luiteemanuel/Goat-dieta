@@ -1,0 +1,10 @@
+{
+  "appId": "com.goatdieta.app",
+  "appName": "Goat Dieta",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "automatic",
+    "preferredContentMode": "mobile",
+    "scheme": "GoatDieta"
+  }
+}
